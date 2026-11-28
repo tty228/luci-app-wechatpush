@@ -122,7 +122,6 @@ read_config() {
 	wait_and_cat
 	disturb_text=$_api
 	deltemp
-	cron
 }
 
 get_signal_dbm() {
@@ -357,6 +356,9 @@ main() {
 	else
 		silent_run read_config
 	fi
+
+	# 启动服务时注册计划任务，避免定时推送重启 cron
+	silent_run cron
 
 	# 载入在线设备
 	init
