@@ -1,8 +1,9 @@
 {
   "_api": "这是 serverchan3 api 文件",
   "_api": "【serverchan3】",
+  "_readme": "支持 Server酱3 (sctp*)、Server酱 Max (scx-*) 与 Server酱 Turbo (SCT*)，由 wechatpush 按 SendKey 自动路由（uid 自动解析，无需手动填写）",
   
-  "url": "\"https://${sc3uid}.push.ft07.com/send/${sc3key}.send\"",
+  "url": "\"$(resolve_serverchan_url \"${sc3key}\")\"",
   "data": "@${tempjsonpath}",
   "content_type": "Content-Type: application/json",
   "str_title_start": "##### ",

@@ -177,6 +177,26 @@ init() {
 	[ -z "$cu_version" ] && log_change "[ERROR] $(translate "Cannot get curl version, please confirm if plugin is running properly")"
 
 	[ -n "$jsonpath" ] && [ -z "${sckey}${sc3key}${sc3uid}${sc3tags}${tg_token}${pushplus_token}${wpush_apikey}${corpid}${wxpusher_apptoken}${wxpusher_uids}${wxpusher_topicIds}${recipient_email}" -a "${jsonpath}" != "/usr/share/wechatpush/api/diy.json" ] && log_change "[ERROR] $(translate "Please fill in the correct API key")" && return 1
+	if [ -n "$jsonpath" ]; then
+		case "$(basename "$jsonpath")" in
+			serverchan.json)
+				resolve_serverchan_url "$sckey" >/dev/null
+				local sc_rc=$?
+				if [ $sc_rc -ne 0 ]; then
+					log_serverchan_key_error "$sc_rc"
+					return 1
+				fi
+				;;
+			serverchan3.json)
+				resolve_serverchan_url "$sc3key" >/dev/null
+				local sc_rc=$?
+				if [ $sc_rc -ne 0 ]; then
+					log_serverchan_key_error "$sc_rc"
+					return 1
+				fi
+				;;
+		esac
+	fi
 
 	local interfacelist=$(getinterfacelist) && [ -z "$interfacelist" ] && log_change "[WARN] $(translate "Multiple interfaces detected or configuration error, may not get interface uptime information, please confirm if plugin is running properly")"
 
@@ -3194,6 +3214,97 @@ ${str_linefeed}${str_tab} - $(translate "Signal Strength:")${str_space}${str_spa
 	silent_run LockFile unlock
 }
 
+# 根据 Server酱 SendKey 自动路由推送地址（严格区分大小写，不静默回退）
+# 返回码: 0=成功, 1=SendKey为空, 2=Max(scx-)格式非法, 3=Server酱3(sctp)格式非法
+resolve_serverchan_url() {
+	local key="$1"
+	local prev_nocasematch=0
+	shopt -q nocasematch && prev_nocasematch=1 && shopt -u nocasematch
+
+	# 去除首尾空白字符
+	key="${key#"${key%%[![:space:]]*}"}"
+	key="${key%"${key##*[![:space:]]}"}"
+
+	if [ -z "$key" ]; then
+		[ "$prev_nocasematch" -eq 1 ] && shopt -s nocasematch
+		return 1
+	fi
+
+	# 拒绝包含换行/回车的非法 SendKey
+	case "$key" in
+		*$'\n'*|*$'\r'*)
+			[ "$prev_nocasematch" -eq 1 ] && shopt -s nocasematch
+			case "$key" in
+				scx-*) return 2 ;;
+				sctp*) return 3 ;;
+				*) return 1 ;;
+			esac
+			;;
+	esac
+
+	case "$key" in
+		scx-*)
+			local re_scx='^scx-([1-9][0-9]{0,19})-(.+)$'
+			if [[ "$key" =~ $re_scx ]]; then
+				local uid="${BASH_REMATCH[1]}"
+				[ "$prev_nocasematch" -eq 1 ] && shopt -s nocasematch
+				printf 'https://%s.max.ft07.com/%s.send\n' "$uid" "$key"
+				return 0
+			fi
+			[ "$prev_nocasematch" -eq 1 ] && shopt -s nocasematch
+			return 2
+			;;
+		sctp*)
+			local re_sctp='^sctp([0-9]+)t'
+			if [[ "$key" =~ $re_sctp ]]; then
+				local uid="${BASH_REMATCH[1]}"
+				[ "$prev_nocasematch" -eq 1 ] && shopt -s nocasematch
+				printf 'https://%s.push.ft07.com/send/%s.send\n' "$uid" "$key"
+				return 0
+			fi
+			[ "$prev_nocasematch" -eq 1 ] && shopt -s nocasematch
+			return 3
+			;;
+		*)
+			[ "$prev_nocasematch" -eq 1 ] && shopt -s nocasematch
+			printf 'https://sctapi.ftqq.com/%s.send\n' "$key"
+			return 0
+			;;
+	esac
+}
+
+# 记录 Server酱 SendKey 校验失败日志（不回显原始 SendKey 或含密钥的 URL）
+log_serverchan_key_error() {
+	case "$1" in
+		2)
+			log_change "[ERROR] $(translate "Invalid ServerChan Max SendKey format, expected scx-<uid>-<token>")"
+			;;
+		3)
+			log_change "[ERROR] $(translate "Invalid ServerChan3 SendKey format, expected sctp<uid>t<token>")"
+			;;
+		*)
+			log_change "[ERROR] $(translate "Please fill in the correct API key")"
+			;;
+	esac
+}
+
+# 日志脱敏：隐藏 Server酱 URL 中的 SendKey
+redact_serverchan_url() {
+	local url="$1"
+	local re_max='^(https://[1-9][0-9]{0,19}\.max\.ft07\.com/)[^/]+(\.send)$'
+	local re_sc3='^(https://[0-9]+\.push\.ft07\.com/send/)[^/]+(\.send)$'
+	local re_sct='^(https://sctapi\.ftqq\.com/)[^/]+(\.send)$'
+	if [[ "$url" =~ $re_max ]]; then
+		printf '%s<REDACTED>%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+	elif [[ "$url" =~ $re_sc3 ]]; then
+		printf '%s<REDACTED>%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+	elif [[ "$url" =~ $re_sct ]]; then
+		printf '%s<REDACTED>%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+	else
+		printf '%s\n' "$url"
+	fi
+}
+
 # 推送
 diy_send() {
 	[ -z "$jsonpath" ] && return
@@ -3201,7 +3312,25 @@ diy_send() {
 
 	! jq -r '.' ${3} >/dev/null 2>&1 && log_change "[ERROR] $(translate "JSON format error, not a standard JSON file, please check %s for unescaped special characters or syntax errors" "$3")" && return 1
 
-	local diyurl=$(jq -r .url ${3}) && local diyurl=$(eval echo ${diyurl})
+	local diyurl
+	local template_name=$(basename "$3")
+	if [ "$template_name" = "serverchan.json" ] || [ "$template_name" = "serverchan3.json" ]; then
+		local sc_sendkey="$sckey"
+		[ "$template_name" = "serverchan3.json" ] && sc_sendkey="$sc3key"
+		diyurl=$(resolve_serverchan_url "$sc_sendkey")
+		local sc_rc=$?
+		if [ $sc_rc -ne 0 ]; then
+			log_serverchan_key_error "$sc_rc"
+			return 1
+		fi
+	else
+		diyurl=$(jq -r .url ${3}) && diyurl=$(eval echo ${diyurl})
+	fi
+	if [ -z "$diyurl" ]; then
+		log_change "[ERROR] $(translate "Please fill in the correct API key")"
+		return 1
+	fi
+
 	local type=$(jq -r '.type' ${3}) && local type=$(eval echo ${type})
 	local data=$(jq -r '.data' ${3}) && local data=$(eval echo ${data})
 	local content_type=$(jq -r '.content_type' ${3})
@@ -3222,7 +3351,8 @@ diy_send() {
 		[ -n "$4" ] && log_change "[DEBUG] $(translate "Push test enabled, current curl return value is %s" "$RETVAL")"
 		log_change "[INFO] Response:  $curl_response"
 
-		echo '{"url":"'${diyurl}'","content_type":"'${content_type}'","type":'$(jq "$type" ${3})'}' >${dir}/debug_send_json
+		local log_diyurl=$(redact_serverchan_url "${diyurl}")
+		echo '{"url":"'${log_diyurl}'","content_type":"'${content_type}'","type":'$(jq "$type" ${3})'}' >${dir}/debug_send_json
 		echo -e "${send_title}" "${send_content}" >${dir}/debug_send_content
 		cat ${tempjsonpath} >${dir}/debug_send_data
 
@@ -3231,11 +3361,13 @@ diy_send() {
 		log_change "[DEBUG] $(translate "JSON file saved to: %s" "${dir}/debug_send_json")"
 		log_change "[DEBUG] $(translate "Push content preview saved to: %s" "${dir}/debug_send_content")"
 		log_change "[DEBUG] $(translate "If no message received, please check %s or use the following command to test manually" "${dir}/debug_send_data")"
-		log_change "[DEBUG] curl -X POST -H \"$content_type\" -d \"@${dir}/debug_send_data\" \"${diyurl}\""
+		log_change "[DEBUG] curl -X POST -H \"$content_type\" -d \"@${dir}/debug_send_data\" \"${log_diyurl}\""
 		[ $RETVAL -ne 0 ] && return 1
 	fi
 	return 0
 }
 
 # ------------------------------------
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+	main "$@"
+fi
