@@ -2820,17 +2820,17 @@ monitor_logins() {
 			run_with_tag logread -f | while IFS= read -r line; do
 				[ -n "$web_logged" ] && {
 					web_login_ip=$(echo "$line" | grep -i "accepted login" | awk '{print $NF}')
-					[ -n "$web_login_ip" ] && process_login "$web_login_ip" $(echo "$line" | awk '{print $4}') web_login_counts
+					[ -n "$web_login_ip" ] && process_login "$web_login_ip" $(echo "$line" | awk '{print $4}') web_login_counts "$line"
 				}
 
 				[ -n "$ssh_logged" ] && {
 					ssh_login_ip=$(echo "$line" | grep -i "Password auth succeeded\|Pubkey auth succeeded" | awk '{print $NF}' | sed -nr 's#^(.*):.[0-9]{1,5}#\1#gp' | sed -e 's/%.*//')
-					[ -n "$ssh_login_ip" ] && process_login "$ssh_login_ip" $(echo "$line" | awk '{print $4}') ssh_login_counts
+					[ -n "$ssh_login_ip" ] && process_login "$ssh_login_ip" $(echo "$line" | awk '{print $4}') ssh_login_counts "$line"
 				}
 
 				[ -n "$web_login_failed" ] && {
 					web_failed_ip=$(echo "$line" | grep -i "failed login" | awk '{print $NF}')
-					[ -n "$web_failed_ip" ] && process_login "$web_failed_ip" $(echo "$line" | awk '{print $4}') web_failed_counts
+					[ -n "$web_failed_ip" ] && process_login "$web_failed_ip" $(echo "$line" | awk '{print $4}') web_failed_counts "$line"
 				}
 
 				[ -n "$ssh_login_failed" ] && {
@@ -2844,7 +2844,7 @@ monitor_logins() {
 					fi
 
 					# 如果成功提取到 IP 地址，调用 process_login 处理
-					[ -n "$ssh_failed_ip" ] && process_login "$ssh_failed_ip" $(echo "$line" | awk '{print $4}') ssh_failed_counts
+					[ -n "$ssh_failed_ip" ] && process_login "$ssh_failed_ip" $(echo "$line" | awk '{print $4}') ssh_failed_counts "$line"
 				}
 
 			done
@@ -2862,6 +2862,7 @@ monitor_logins() {
 #   $1: IP
 #   $2: 日志时间 - 从日志中读取而不是使用当前时间，避免秒对应不上
 #   $3: 数组名 - 记录 IP 和登录次数的关联数组名
+#   $4: 触发本次事件的原始日志行
 process_login() {
 	local login_ip=$1
 	local login_time=$2
@@ -2880,7 +2881,7 @@ process_login() {
 		add_ip_black ${login_ip} && {
 			unset login_counts["$login_ip"]
 		}
-		login_send "$login_ip" "$login_time" "$3"
+		login_send "$login_ip" "$login_time" "$3" "$4"
 	fi
 
 	# 正常登录
@@ -2890,7 +2891,7 @@ process_login() {
 		unset web_failed_counts["$login_ip"]
 		unset ssh_failed_counts["$login_ip"]
 		unset login_counts["$login_ip"]
-		login_send "$login_ip" "$login_time" "$3"
+		login_send "$login_ip" "$login_time" "$3" "$4"
 	fi
 	[ "${#login_counts[@]}" -gt "100" ] && login_counts=("${login_counts[@]: -100}")
 }
@@ -3078,6 +3079,7 @@ login_send() {
 	local login_ip=$1
 	local login_time=$2
 	local log_type=$3
+	local login_event=$4
 
 	local login_title
 	local login_content
@@ -3098,16 +3100,18 @@ login_send() {
 
 	# 查询 IP 归属地
 	local login_ip_attribution=$(get_ip_attribution "${login_ip}")
-	# 登录方式
+	# 从触发事件的日志行提取登录方式或访问路径。
+	local login_mode login_message
 	if [[ "$log_type" == "web"* ]]; then
-		# Web 登录、非法登录
-		local login_mode=$(logread | grep -E ".* $login_time.*$login_ip.*" | awk '{print $13}' | tail -n 1)
+		login_mode=$(sed -nr 's@^.*luci: (accepted|failed) login on (/.*) for [^ ]+ from [^ ]+$@\2@p' <<<"$login_event")
 		[ "$login_mode" = "/" ] && login_mode="$(translate "/ (Homepage login)")"
-	elif [[ "$log_type" == "ssh_login"* ]]; then
-		# SSH 登录
-		local login_mode=$(logread | grep -E ".* $login_time.*$login_ip.*" | awk '{print $8}' | tail -n 1)
-	else
-		local login_mode=$(logread | grep -E ".* $login_time.*$login_ip.*" | awk '{for(i=8;i<NF;i++) if($i=="from") break; else printf $i " "}' | tail -n 1)
+	elif [[ "$login_event" == *dropbear*': '* ]]; then
+		login_message="${login_event#*dropbear*: }"
+		if [[ "$log_type" == "ssh_login"* ]]; then
+			login_mode="${login_message%% *}"
+		else
+			login_mode="${login_message%% from *}"
+		fi
 	fi
 
 	if [ -z "$login_disturb" ] || [ "$login_disturb" -ne "1" ]; then
