@@ -21,7 +21,7 @@
 通知服务支持列表：
 | 推送应用 | 方式 | 接口说明 |
 | :-------- | :----- | :----- |
-| 微信 | Server酱 | https://sct.ftqq.com/
+| 微信 / App | Server酱（Turbo / 3 / Max） | https://sct.ftqq.com/ 、 https://sc3.ft07.com/ 、 https://doc.max.ft07.com/
 | 微信 | 推送加 | http://www.pushplus.plus/
 | 微信等 | WPUSH | https://wpush.cn/
 | 微信 | WxPusher | https://wxpusher.zjiecode.com/docs

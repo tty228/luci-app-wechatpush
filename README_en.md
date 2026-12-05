@@ -22,7 +22,7 @@ Auto-banning blocks blacklisted IPs from accessing the router. Optionally block 
 Supported services:
 | Push application | Method | description |
 | :-------- | :----- | :----- |
-| WeChat | Server Chan | https://sct.ftqq.com/
+| WeChat / App | Server Chan (Turbo / 3 / Max) | https://sct.ftqq.com/ , https://sc3.ft07.com/ , https://doc.max.ft07.com/
 | WeChat | PushPlus | http://www.pushplus.plus/
 | WeChat etc. | WPUSH | https://wpush.cn/
 | WeChat | WxPusher | https://wxpusher.zjiecode.com/docs

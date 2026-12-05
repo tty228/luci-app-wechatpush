@@ -136,8 +136,8 @@ return view.extend({
 			_('Do not use push notifications, only use other features.'));
 		o.value('/usr/share/wechatpush/api/serverchan.json', _('WeChat serverchan'),
 			_('Using serverchan API, simple configuration, supports multiple push methods'));
-		o.value('/usr/share/wechatpush/api/serverchan3.json', _('Serverchan3 APP'),
-			_('Using serverchan3 API, simple configuration, support push to ServerChan App'));
+		o.value('/usr/share/wechatpush/api/serverchan3.json', _('ServerChan3 / Max APP'),
+			_('Using ServerChan3 / Max API, simple configuration, supports pushing to ServerChan App (sctp* / scx-*)'));
 		o.value('/usr/share/wechatpush/api/qywx_mpnews.json', _('WeChat Work Image Message'),
 			_('Using WeChat Work application message, more complex configuration, and starting from June 20, 2022, additional configuration for trusted IP is required. Trusted IP cannot be shared. This channel is no longer recommended.'));
 		o.value('/usr/share/wechatpush/api/qywx_markdown.json', _('WeChat Work Markdown Version'),
@@ -155,19 +155,41 @@ return view.extend({
 		o.value('/usr/share/wechatpush/api/diy.json', _('Custom Push'),
 			_('By modifying the JSON file, you can use a custom API'));
 
+		function validateServerChanKey(section_id, value) {
+			if (value == null)
+				return true;
+			var key = value.trim();
+			if (!key)
+				return true;
+			if (key.indexOf('scx-') === 0) {
+				if (!/^scx-([1-9][0-9]{0,19})-(.+)$/.test(key))
+					return _('Invalid ServerChan Max SendKey format, expected scx-<uid>-<token>');
+			} else if (key.indexOf('sctp') === 0) {
+				if (!/^sctp([0-9]+)t/.test(key))
+					return _('Invalid ServerChan3 SendKey format, expected sctp<uid>t<token>');
+			}
+			return true;
+		}
+
 		o = s.taboption('basic', form.Value, 'sckey', _('「wechatpush」sendkey'));
-		o.description = _('Get Instructions') + ' <a href="https://sct.ftqq.com/r/13285" target="_blank">' + _('Click here') + '</a>';
+		o.description = _('Get Instructions') + ' <a href="https://sct.ftqq.com/r/13285" target="_blank">' + _('Click here') + '</a>' +
+			' | ServerChan Max: <a href="https://doc.max.ft07.com/" target="_blank">' + _('Click here') + '</a>' +
+			'<br />' + _('Supports ServerChan Turbo (SCT*), ServerChan3 (sctp*), and ServerChan Max (scx-*) SendKeys with automatic routing.');
 		o.rmempty = false;
+		o.validate = validateServerChanKey;
 		o.depends('jsonpath', '/usr/share/wechatpush/api/serverchan.json');
 
 		o = s.taboption('basic', form.Value, 'sc3key', _('「Serverchan3」sendkey'));
-		o.description = _('Get Instructions') + ' <a href="https://sc3.ft07.com/" target="_blank">' + _('Click here') + '</a>';
+		o.description = _('Get Instructions') + ' <a href="https://sc3.ft07.com/" target="_blank">' + _('Click here') + '</a>' +
+			' | ServerChan Max: <a href="https://doc.max.ft07.com/" target="_blank">' + _('Click here') + '</a>' +
+			'<br />' + _('Supports ServerChan3 (sctp*), ServerChan Max (scx-*), and ServerChan Turbo (SCT*) SendKeys with automatic routing.');
 		o.rmempty = false;
+		o.validate = validateServerChanKey;
 		o.depends('jsonpath', '/usr/share/wechatpush/api/serverchan3.json');
 
 		o = s.taboption('basic', form.Value, 'sc3uid', _('「Serverchan3」uid'));
-		o.description = _('ServerChan3 uid');
-		o.rmempty = false;
+		o.description = _('Optional: UID is automatically parsed from scx- / sctp SendKey.');
+		o.optional = true;
 		o.depends('jsonpath', '/usr/share/wechatpush/api/serverchan3.json');
 
 		o = s.taboption('basic', form.Value, 'sc3tags', _('「Serverchan3」tags'));

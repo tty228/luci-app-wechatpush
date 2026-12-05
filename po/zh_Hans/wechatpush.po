@@ -69,12 +69,12 @@ msgid "Using serverchan API, simple configuration, supports multiple push method
 msgstr "使用 Server酱 接口，配置较简单，支持多项推送方式"
 
 #: applications/luci-app-wechatpush/htdocs/luci-static/resources/view/wechatpush/config.js
-msgid "Serverchan3 APP"
-msgstr "Server 酱 APP"
+msgid "ServerChan3 / Max APP"
+msgstr "Server 酱 3 / Max APP"
 
 #: applications/luci-app-wechatpush/htdocs/luci-static/resources/view/wechatpush/config.js
-msgid "Using serverchan3 API, simple configuration, support push to ServerChan App"
-msgstr "使用 ServerChan3 接口，配置较简单，支持推送到Server酱 APP"
+msgid "Using ServerChan3 / Max API, simple configuration, supports pushing to ServerChan App (sctp* / scx-*)"
+msgstr "使用 Server酱3 / Max 接口，配置较简单，支持推送到 Server酱 APP（支持 sctp* / scx-*）"
 
 #: applications/luci-app-wechatpush/htdocs/luci-static/resources/view/wechatpush/config.js:137
 msgid "WeChat Work Image Message"
@@ -145,8 +145,22 @@ msgid "「Serverchan3」uid"
 msgstr "「Server酱3」uid"
 
 #: applications/luci-app-wechatpush/htdocs/luci-static/resources/view/wechatpush/config.js
-msgid "ServerChan3 uid"
-msgstr "Server酱3 用户独立uid"
+msgid "Optional: UID is automatically parsed from scx- / sctp SendKey."
+msgstr "可选：scx- / sctp SendKey 会自动解析 UID，无需手动填写"
+
+#: applications/luci-app-wechatpush/htdocs/luci-static/resources/view/wechatpush/config.js
+msgid "Supports ServerChan Turbo (SCT*), ServerChan3 (sctp*), and ServerChan Max (scx-*) SendKeys with automatic routing."
+msgstr "支持 Server酱 Turbo (SCT*)、Server酱3 (sctp*) 与 Server酱 Max (scx-*) SendKey，自动路由"
+
+#: applications/luci-app-wechatpush/htdocs/luci-static/resources/view/wechatpush/config.js
+msgid "Supports ServerChan3 (sctp*), ServerChan Max (scx-*), and ServerChan Turbo (SCT*) SendKeys with automatic routing."
+msgstr "支持 Server酱3 (sctp*)、Server酱 Max (scx-*) 与 Server酱 Turbo (SCT*) SendKey，自动路由"
+
+msgid "Invalid ServerChan Max SendKey format, expected scx-<uid>-<token>"
+msgstr "Server酱 Max SendKey 格式错误，应为 scx-<uid>-<token>"
+
+msgid "Invalid ServerChan3 SendKey format, expected sctp<uid>t<token>"
+msgstr "Server酱3 SendKey 格式错误，应为 sctp<uid>t<token>"
 
 #: applications/luci-app-wechatpush/htdocs/luci-static/resources/view/wechatpush/config.js
 msgid "「Serverchan3」tags"
