@@ -1644,3 +1644,18 @@ msgstr "优先显示在线设备"
 
 msgid "Only effective when service is running"
 msgstr "仅在服务运行时生效"
+
+msgid "Auto-ban Web login failures"
+msgstr "自动封禁 Web 登录失败来源"
+
+msgid "Auto-ban SSH login failures"
+msgstr "自动封禁 SSH 登录失败来源"
+
+msgid "Follow login notification settings"
+msgstr "跟随登录通知设置"
+
+msgid "Enabled"
+msgstr "启用"
+
+msgid "Disabled"
+msgstr "禁用"

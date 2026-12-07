@@ -541,6 +541,7 @@ return view.extend({
 		o.datatype = 'and(uinteger,min(1))';
 		o.depends({ login_notification: "web_login_failed", '!contains': true });
 		o.depends({ login_notification: "ssh_login_failed", '!contains': true });
+		o.depends('login_web_black', '1');
 		o.description = _('Send notification after exceeding the count, and optionally auto-ban IP');
 
 		o = s.taboption('content', form.Flag, 'client_usage', _('Device abnormal traffic alert'));
@@ -566,8 +567,20 @@ return view.extend({
 		// 自动封禁
 		o = s.taboption('ipset', form.Flag, 'login_web_black', _('Auto-ban unauthorized login devices'));
 		o.default = '0';
-		o.depends({ login_notification: "web_login_failed", '!contains': true });
-		o.depends({ login_notification: "ssh_login_failed", '!contains': true });
+
+		o = s.taboption('ipset', form.ListValue, 'login_ban_web', _('Auto-ban Web login failures'));
+		o.value('auto', _('Follow login notification settings'));
+		o.value('1', _('Enabled'));
+		o.value('0', _('Disabled'));
+		o.default = 'auto';
+		o.depends('login_web_black', '1');
+
+		o = s.taboption('ipset', form.ListValue, 'login_ban_ssh', _('Auto-ban SSH login failures'));
+		o.value('auto', _('Follow login notification settings'));
+		o.value('1', _('Enabled'));
+		o.value('0', _('Disabled'));
+		o.default = 'auto';
+		o.depends('login_web_black', '1');
 
 		o = s.taboption('ipset', form.Value, 'login_ip_black_timeout', _('Blacklisting time (s)'));
 		o.default = '86400';

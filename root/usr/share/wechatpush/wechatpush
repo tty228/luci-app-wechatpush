@@ -48,7 +48,7 @@ read_config() {
 		"get_ipv4_mode" "ipv4_interface" "get_ipv6_mode" "ipv6_interface" \
 		"device_notification" "cpu_notification" "cpu_load_threshold" "temperature_threshold" \
 		"client_usage" "client_usage_max" "client_usage_disturb" "client_usage_whitelist" \
-		"login_notification" "login_max_num" "login_web_black" "login_ip_black_timeout" "block_blacklisted_forwarding" "login_ip_white_list" "port_knocking_enable" "login_ip_white_timeout" "login_port_white" "login_port_forward_list" \
+		"login_notification" "login_max_num" "login_web_black" "login_ban_web" "login_ban_ssh" "login_ip_black_timeout" "block_blacklisted_forwarding" "login_ip_white_list" "port_knocking_enable" "login_ip_white_timeout" "login_port_white" "login_port_forward_list" \
 		"crontab_regular_time" "crontab_interval_time" \
 		"do_not_disturb_mode" "do_not_disturb_starttime" "do_not_disturb_endtime" "up_down_push_whitelist" "up_down_push_blacklist" "up_down_push_interface" "mac_online_list" "mac_offline_list" "cpu_threshold_duration" "cpu_notification_delay" "login_disturb" "login_notification_delay" "login_log_enable" \
 		"up_timeout" "down_timeout" "timeout_retry_count" "always_check_ip_list" "only_timeout_push" "passive_mode" "thread_num" "defaultSortColumn" "soc_code" "server_host" "server_port" \
@@ -63,6 +63,21 @@ read_config() {
 	(echo "$login_notification" | grep -q "ssh_logged") && ssh_logged="true"
 	(echo "$login_notification" | grep -q "web_login_failed") && web_login_failed="true"
 	(echo "$login_notification" | grep -q "ssh_login_failed") && ssh_login_failed="true"
+	# Unset options retain the old notification-driven selection for automatic bans.
+	web_auto_ban=""
+	ssh_auto_ban=""
+	if [ "$login_web_black" = "1" ]; then
+		case "$login_ban_web" in
+			1) web_auto_ban=1 ;;
+			0) ;;
+			*) [ -z "$web_login_failed" ] || web_auto_ban=1 ;;
+		esac
+		case "$login_ban_ssh" in
+			1) ssh_auto_ban=1 ;;
+			0) ;;
+			*) [ -z "$ssh_login_failed" ] || ssh_auto_ban=1 ;;
+		esac
+	fi
 	(echo "$device_info_helper" | grep -q "gateway_info") && gateway_info_enable="true"
 	(echo "$device_info_helper" | grep -q "miwifi_info") && miwifi_info_enable="true"
 	(echo "$device_info_helper" | grep -q "mikrotik_info") && mikrotik_info_enable="true"
@@ -102,6 +117,7 @@ read_config() {
 	[ -z "$get_ipv4_mode" ] && get_ipv4_mode=0
 	[ -z "$get_ipv6_mode" ] && get_ipv6_mode=0
 	[ -z "$sleeptime" ] && sleeptime="60"
+	[ -z "$login_max_num" ] && login_max_num="3"
 	[ -z "$login_ip_black_timeout" ] && login_ip_black_timeout="86400"
 	[ -z "$login_ip_white_timeout" ] && login_ip_white_timeout="600"
 	[ "$iw_version" ] && wlan_interface=$(iw dev 2>/dev/null | grep Interface | awk '{print $2}') >/dev/null 2>&1
@@ -2597,7 +2613,11 @@ normalize_ipv4_blacklist_ip() {
 		normalized+="$value."
 	done
 
-	printf '%s\n' "${normalized%.}"
+	if [ -n "$2" ]; then
+		printf -v "$2" '%s' "${normalized%.}"
+	else
+		printf '%s\n' "${normalized%.}"
+	fi
 }
 
 normalize_ipv6_blacklist_ip() {
@@ -2615,11 +2635,37 @@ normalize_ipv6_blacklist_ip() {
 	for group in ${left//:/ }; do printf -v group '%04x' "0x$group"; normalized+="${group}:"; done
 	for ((count=0; count<missing; count++)); do normalized+="0000:"; done
 	for group in ${right//:/ }; do printf -v group '%04x' "0x$group"; normalized+="${group}:"; done
-	printf '%s\n' "${normalized%:}"
+	if [ -n "$2" ]; then
+		printf -v "$2" '%s' "${normalized%:}"
+	else
+		printf '%s\n' "${normalized%:}"
+	fi
+}
+
+# Serialize the blacklist file updates made by the sync and login processes.
+with_blacklist_lock() {
+	if [ -n "$blacklist_locked" ]; then
+		"$@"
+		return
+	fi
+	local blacklist_locked=1 blacklist_fd result
+	exec {blacklist_fd}>"${dir}/blacklist.lock" || return 1
+	if flock -x "$blacklist_fd"; then
+		"$@"
+		result=$?
+	else
+		result=1
+	fi
+	exec {blacklist_fd}>&-
+	return "$result"
 }
 
 # 添加黑名单
 add_ip_black() {
+	with_blacklist_lock add_ip_black_locked "$@"
+}
+
+add_ip_black_locked() {
 	local login_ip=$1 element_timeout="${login_ip_black_timeout}s"
 	[ -z "$login_ip" ] && return 0
 	echo "$login_ip_white_list" | grep -w -q "$login_ip" && return 1
@@ -2666,6 +2712,10 @@ remove_ip_black_file_entry() {
 
 # 移出黑名单
 del_ip_black() {
+	with_blacklist_lock del_ip_black_locked "$@"
+}
+
+del_ip_black_locked() {
 	[ -z "$1" ] && return
 	remove_ip_black_file_entry "$1" || return 1
 	rm -f "${dir}/pending_black_flow_${1//[:.]/_}"
@@ -2688,42 +2738,83 @@ del_ip_black() {
 	}
 }
 
+# Read each nftables set once and retain the spelling used by nft.
+read_nft_blacklist() {
+	local set_name contents entries address extra key
+	for set_name in wechatpush_blacklist wechatpush_blacklistv6; do
+		contents=$(nft -n list set inet fw4 "$set_name" 2>/dev/null) || return 1
+		entries=$(awk '
+			/elements = [{]/ { sub(/^.*elements = [{]/, ""); inside = 1 }
+			inside {
+				if (sub(/[}].*$/, "")) inside = 0
+				gsub(/,/, "\n")
+				print
+			}
+		' <<<"$contents") || return 1
+		while read -r address extra; do
+			[ -n "$address" ] || continue
+			if [[ "$address" == *:* ]]; then
+				valid_ipv6_blacklist_ip "$address" || return 1
+				normalize_ipv6_blacklist_ip "$address" key
+			else
+				normalize_ipv4_blacklist_ip "$address" key || return 1
+			fi
+			nft_blacklist_addresses["$key"]="$address"
+			nft_blacklist_entries+=("$address${extra:+ $extra}")
+		done <<<"$entries"
+	done
+}
+
 # 设置防火墙列表
 set_ip_black() {
+	with_blacklist_lock set_ip_black_locked "$@"
+}
+
+set_ip_black_locked() {
 	# 检查换行，避免出错
 	[ $(tail -n1 "${ip_blacklist_path}" | wc -l) -eq "0" ] && echo -e >>${ip_blacklist_path}
 
 	# 从 ip_blacklist 文件逐行添加黑名单，add_ip_black() 处验证是否重复，此处不在验证
-	local saved_remaining
+	local saved_remaining key refresh_nft=""
+	local -A nft_blacklist_addresses=()
+	local -a nft_blacklist_entries=() file_updates=()
+	local blacklist_tmp
+	if [ -n "$nftables_version" ]; then
+		read_nft_blacklist || return 1
+	fi
 	while IFS= read -r ip_black_info; do
-		ip_black=$(awk '{print $1}' <<<"$ip_black_info")
+		read -r ip_black _ <<<"$ip_black_info"
 		[ -z "$ip_black" ] && continue
+		if [ -n "$nftables_version" ]; then
+			key=""
+			if [[ "$ip_black" == *:* ]]; then
+				if valid_ipv6_blacklist_ip "$ip_black"; then
+					normalize_ipv6_blacklist_ip "$ip_black" key
+				fi
+			else
+				normalize_ipv4_blacklist_ip "$ip_black" key || key=""
+			fi
+			[[ -n "$key" && -n "${nft_blacklist_addresses[$key]}" ]] && continue
+		fi
 		saved_remaining=""
 		if [ -n "$nftables_version" ] && [[ "$ip_black_info" == *" expires "* ]]; then
 			saved_remaining=${ip_black_info##* expires }
 			saved_remaining=${saved_remaining//[[:space:]]/}
 		fi
 		if [[ "$saved_remaining" == 0s || "$saved_remaining" == 0ms ]]; then
-			if [[ "$ip_black" == *:* ]]; then
-				ipset_name="wechatpush_blacklistv6"
-			else
-				ipset_name="wechatpush_blacklist"
-			fi
-			if ! nft get element inet fw4 "$ipset_name" { "$ip_black" } >/dev/null 2>&1; then
-				del_ip_black "$ip_black"
-				rm -f "${dir}/pending_black_flow_${ip_black//[:.]/_}"
-			fi
+			remove_ip_black_file_entry "$ip_black" || return 1
+			rm -f "${dir}/pending_black_flow_${ip_black//[:.]/_}"
 			continue
 		fi
-		add_ip_black "$ip_black" "$saved_remaining"
+		if add_ip_black "$ip_black" "$saved_remaining" && [ -n "$nftables_version" ]; then
+			refresh_nft=1
+		fi
 	done <<<"$(cat "$ip_blacklist_path")"
-	# 当 ip_blacklist 文件清除 IP 时，从集合中清除 IP
-	if [ -n "$nftables_version" ] && [ "$login_ip_black_timeout" -eq 0 ]; then
-		fw_info_blacklist=$(nft list set inet fw4 wechatpush_blacklist | tr -d '\n' | grep -oE 'elements = \{[^}]*\}' | sed -e 's/.*{//' -e 's/}//' | tr ',' '\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
-		fw_info_blacklistv6=$(nft list set inet fw4 wechatpush_blacklistv6 | tr -d '\n' | grep -oE 'elements = \{[^}]*\}' | sed -e 's/.*{//' -e 's/}//' | tr ',' '\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
-	elif [ -n "$nftables_version" ]; then
-		fw_info_blacklist=$(nft list set inet fw4 wechatpush_blacklist | tr -d '\n' | grep -oE 'elements = \{[^}]*\}' | grep -oE '[^{}]+ expires [^,}]+[,\}]' | tr ',}' '\n' | tr -s ' ' | sed -e 's/^[[:space:]]*//')
-		fw_info_blacklistv6=$(nft list set inet fw4 wechatpush_blacklistv6 | tr -d '\n' | grep -oE 'elements = \{[^}]*\}' | grep -oE '[^{}]+ expires [^,}]+[,\}]' | tr ',}' '\n' | tr -s ' ' | sed -e 's/^[[:space:]]*//')
+	# Refresh only when the file contained entries that may have been restored.
+	if [ -n "$refresh_nft" ]; then
+		nft_blacklist_addresses=()
+		nft_blacklist_entries=()
+		read_nft_blacklist || return 1
 	fi
 	[ -z "$nftables_version" ] && fw_info_blacklist=$(ipset list wechatpush_blacklist | grep "timeout" 2>/dev/null)
 	[ -z "$nftables_version" ] && fw_info_blacklistv6=$(ipset list wechatpush_blacklistv6 | grep "timeout" 2>/dev/null)
@@ -2731,36 +2822,32 @@ set_ip_black() {
 	combined_fw_info_blacklist="$fw_info_blacklist"
 	[ -n "$fw_info_blacklistv6" ] && combined_fw_info_blacklist="${combined_fw_info_blacklist}${combined_fw_info_blacklist:+$'\n'}${fw_info_blacklistv6}"
 	# nft 按地址值查询并返回规范写法，避免文件中的 IPv6 缩写差异导致误删集合元素。
-	local configured_ips="" configured_ip configured_set canonical_ip escaped_ip octet
+	local configured_ip canonical_ip escaped_ip configured_canonical whitelist_match
+	local -A configured_ips=()
+	if [ -n "$nftables_version" ]; then
+		printf -v combined_fw_info_blacklist '%s\n' "${nft_blacklist_entries[@]}"
+	fi
 	if [ -n "$nftables_version" ]; then
 		for configured_ip in $(awk '{print $1}' "$ip_blacklist_path"); do
 			[[ "$configured_ip" =~ ^[0-9a-fA-F:.]+$ ]] || continue
-			case "$configured_ip" in
-				*:*) valid_ipv6_blacklist_ip "$configured_ip" || continue; configured_set="wechatpush_blacklistv6" ;;
-				*)
-					[[ "$configured_ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || continue
-					for octet in ${configured_ip//./ }; do
-						((10#$octet <= 255)) || continue 2
-					done
-					configured_set="wechatpush_blacklist"
-					;;
-			esac
 			if [[ "$configured_ip" == *:* ]]; then
-				configured_canonical=$(normalize_ipv6_blacklist_ip "$configured_ip")
+				valid_ipv6_blacklist_ip "$configured_ip" || continue
+				normalize_ipv6_blacklist_ip "$configured_ip" configured_canonical
 				whitelist_match=""
 				for whitelist_ip in $login_ip_white_list; do
 					valid_ipv6_blacklist_ip "$whitelist_ip" || continue
 					[ "$configured_canonical" = "$(normalize_ipv6_blacklist_ip "$whitelist_ip")" ] && whitelist_match="1" && break
 				done
 				[ "$whitelist_match" = "1" ] && continue
-			elif echo "$login_ip_white_list" | grep -w -q "$configured_ip"; then
-				continue
+			else
+				normalize_ipv4_blacklist_ip "$configured_ip" configured_canonical || continue
+				if [[ " ${login_ip_white_list//$'\n'/ } " == *" $configured_ip "* ]]; then
+					continue
+				fi
 			fi
-			# get element 即使加 -j 仍输出集合文本，按实际输出提取规范化地址。
-			canonical_ip=$(nft get element inet fw4 "$configured_set" { "$configured_ip" } 2>/dev/null) || return 1
-			canonical_ip=$(awk -F'elements = [{][[:space:]]*' 'NF > 1 {split($2, fields, /[[:space:],}]/); print fields[1]; exit}' <<<"$canonical_ip")
-			[[ "$canonical_ip" =~ ^[0-9a-fA-F:.]+$ ]] || return 1
-			configured_ips="${configured_ips}${canonical_ip}"$'\n'
+			canonical_ip="${nft_blacklist_addresses[$configured_canonical]}"
+			[ -n "$canonical_ip" ] || return 1
+			configured_ips["$canonical_ip"]=1
 			if [ "$configured_ip" != "$canonical_ip" ]; then
 				escaped_ip=${configured_ip//./\\.}
 				sed -i -e "s/^[[:space:]]*${escaped_ip}$/${canonical_ip}/" -e "s/^[[:space:]]*${escaped_ip} /${canonical_ip} /" "$ip_blacklist_path" || return 1
@@ -2770,21 +2857,23 @@ set_ip_black() {
 
 	while IFS= read -r ip_black_info; do
 		if [ -n "$nftables_version" ]; then
-			ip_black=$(awk '{print $1}' <<<"$ip_black_info")
+			read -r ip_black _ <<<"$ip_black_info"
 			[ -z "$ip_black" ] && continue
+			if [ "$login_ip_black_timeout" -gt 0 ] && [[ "$ip_black_info" != *" expires "* ]]; then
+				continue
+			fi
 		else
 			ip_black=$(echo "$ip_black_info" | grep -Eo "[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}")
 			[ -z "$ip_black" ] && ip_black=$(echo "$ip_black_info" | grep -Eo "([\da-fA-F0-9]{1,4}(:{1,2})){1,15}[\da-fA-F0-9]{1,4}")
 		fi
 		[ -z "$ip_black" ] && continue
 		if [ -n "$nftables_version" ]; then
-			if grep -Fqx -- "$ip_black" <<<"$configured_ips"; then
-				remove_ip_black_file_entry "$ip_black" || return 1
+			if [ -n "${configured_ips[$ip_black]}" ]; then
 				# 按集合中的剩余时长写回，忽略 nft 为单个元素输出的 timeout 字段。
 				if [ "$login_ip_black_timeout" -gt 0 ]; then
-					echo "$ip_black expires ${ip_black_info##* expires }" >>"$ip_blacklist_path"
+					file_updates+=("$ip_black expires ${ip_black_info##* expires }")
 				else
-					echo "$ip_black" >>"$ip_blacklist_path"
+					file_updates+=("$ip_black")
 				fi
 			else
 				del_ip_black "$ip_black"
@@ -2793,11 +2882,31 @@ set_ip_black() {
 			cat ${ip_blacklist_path} | grep -q -w -i ${ip_black} && sed -i "/^${ip_black}/d" ${ip_blacklist_path} && echo ${ip_black_info} >>${ip_blacklist_path} || del_ip_black ${ip_black}
 		fi
 	done <<<"$combined_fw_info_blacklist"
+
+	[ "${#file_updates[@]}" -gt 0 ] || return 0
+	blacklist_tmp=$(mktemp "${ip_blacklist_path}.XXXXXX") || return 1
+	if ! cp -p "$ip_blacklist_path" "$blacklist_tmp" ||
+	   ! awk 'FILENAME == "-" { updates[$1] = $0; next }
+		$1 in updates {
+			if (!seen[$1]++) print updates[$1]
+			next
+		}
+		{ print }
+	   ' - "$ip_blacklist_path" >"$blacklist_tmp" <<<"$(printf '%s\n' "${file_updates[@]}")"; then
+		rm -f "$blacklist_tmp"
+		return 1
+	fi
+	if cmp -s "$ip_blacklist_path" "$blacklist_tmp"; then
+		rm -f "$blacklist_tmp"
+	elif ! mv -f "$blacklist_tmp" "$ip_blacklist_path"; then
+		rm -f "$blacklist_tmp"
+		return 1
+	fi
 }
 
 # 监听登录事件（封装为函数，拒绝调试模式下日志刷屏）
 monitor_logins() {
-	if [ -n "$web_logged" ] || [ -n "$ssh_logged" ] || [ -n "$web_login_failed" ] || [ -n "$ssh_login_failed" ]; then
+	if [ -n "$web_logged" ] || [ -n "$ssh_logged" ] || [ -n "$web_login_failed$ssh_login_failed$web_auto_ban$ssh_auto_ban" ]; then
 		# 声明关联数组
 		declare -A web_login_counts
 		declare -A ssh_login_counts
@@ -2828,12 +2937,12 @@ monitor_logins() {
 					[ -n "$ssh_login_ip" ] && process_login "$ssh_login_ip" $(echo "$line" | awk '{print $4}') ssh_login_counts
 				}
 
-				[ -n "$web_login_failed" ] && {
+				[ -n "$web_login_failed$web_auto_ban" ] && {
 					web_failed_ip=$(echo "$line" | grep -i "failed login" | awk '{print $NF}')
 					[ -n "$web_failed_ip" ] && process_login "$web_failed_ip" $(echo "$line" | awk '{print $4}') web_failed_counts
 				}
 
-				[ -n "$ssh_login_failed" ] && {
+				[ -n "$ssh_login_failed$ssh_auto_ban" ] && {
 					# 匹配特定的 SSH 登录失败情况并提取 IP 地址和时间
 					ssh_failed_ip=$(echo "$line" | grep -iE "Bad password attempt|Login attempt for nonexistent user|Max auth tries reached" | awk '{print $NF}' | sed -nr 's#^(.*):[0-9]{1,5}#\1#gp' | sed -e 's/%.*//')
 
@@ -2877,10 +2986,15 @@ process_login() {
 
 	# 封禁
 	if [[ $count -ge $login_max_num && ("$3" == "web_failed_counts" || "$3" == "ssh_failed_counts") ]]; then
-		add_ip_black ${login_ip} && {
-			unset login_counts["$login_ip"]
-		}
-		login_send "$login_ip" "$login_time" "$3"
+		local auto_ban notify
+		case "$3" in
+			web_failed_counts) auto_ban="$web_auto_ban"; notify="$web_login_failed" ;;
+			ssh_failed_counts) auto_ban="$ssh_auto_ban"; notify="$ssh_login_failed" ;;
+		esac
+		if [ -n "$auto_ban" ]; then
+			add_ip_black "$login_ip" && unset 'login_counts[$login_ip]'
+		fi
+		[ -z "$notify" ] || login_send "$login_ip" "$login_time" "$3"
 	fi
 
 	# 正常登录
