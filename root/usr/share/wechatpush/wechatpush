@@ -520,7 +520,17 @@ silent_run() {
 # 处理并检查 tmp_name 的通用函数
 process_and_check() {
 	[ -z "$1" ] && return 1
-	local value=$(echo "$1" | tr -d '\n\r' | awk '$1=$1' | sed 's/_/ /g' | grep -v "^$" | sort -u | head -n1)
+	local value
+	value=$(echo "$1" | awk '
+		{ gsub(/\r/, ""); value = value $0 }
+		END {
+			$0 = value
+			if ($1 = $1) {
+				gsub(/_/, " ")
+				print
+			}
+		}
+	')
 	[ "$value" == "unknown" ] && value=""
 	[ -n "$value" ] && [ -n "$2" ] && echo "$(cut_str "$value" "$2")" && return 0
 	[ -n "$value" ] && echo "$value" && return 0
@@ -565,63 +575,51 @@ time_for_humans() {
 }
 
 # 计算字符串显示宽度
+# Measure all characters in one awk process, preserving the platform's width rules.
+get_character_widths() {
+	local str="$1" i char
+	local -a characters=()
+	local -n widths="$2"
+
+	for ((i = 0; i < ${#str}; i++)); do
+		char="${str:i:1}"
+		[[ "$char" != $'\n' ]] || char=""
+		characters+=("$char")
+	done
+	IFS=' ' read -r -a widths <<<"$(printf '%s\n' "${characters[@]}" | awk '
+		{ printf "%d ", length($0) == 0 ? 0 : (match($0, /[一-龥]/) ? 2 : 1) }
+	')"
+}
+
 length_str() {
 	[ -z "$1" ] && return
 
-	local result
-	# 调试模式不要输出信息
-	{
-		local str="$1"
-		local length=0
-
-		while IFS= read -r -n1 char; do
-			local char_width
-			char_width=$(printf "%s" "$char" | awk '{
-				if (match($0, /[一-龥]/)) print 2;
-				else print 1;
-			}')
-
-			length=$((length + char_width))
-		done <<< "$str"
-
-		result="$length"
-	} > /dev/null 2>&1
-
-	echo "$result"
+	local -a char_widths=()
+	local char_width length=0
+	get_character_widths "$1" char_widths
+	for char_width in "${char_widths[@]}"; do
+		length=$((length + char_width))
+	done
+	echo "$length"
 }
 
 # 字符串显示宽度处理
 cut_str() {
 	[ -z "$1" ] && return
-		[ -z "$2" ] && return
-	local result
-	# 调试模式不要输出信息
-	{
-		local str="$1"
-		local max_width="$2"
-		local current_width=0
+	[ -z "$2" ] && return
 
-		# 遍历字符串的每个字符
-		for ((i = 0; i < ${#str}; i++)); do
-			local char="${str:$i:1}"
-			local char_width=$(length_str "$char")
-
-			# 如果当前宽度加上当前字符的宽度超过最大宽度，则停止
-			if [ $((current_width + char_width)) -gt "$max_width" ]; then
-				break
-			fi
-
-			result="${result}${char}"
-			current_width=$((current_width + char_width))
-		done
-
-		# 如果裁剪了字符串，则添加 ".."
-		if [ "$current_width" -lt $(length_str "$str") ]; then
+	local str="$1" max_width="$2" i current_width=0 result=""
+	local -a char_widths=()
+	get_character_widths "$str" char_widths
+	for ((i = 0; i < ${#str}; i++)); do
+		if [ "$((current_width + char_widths[i]))" -gt "$max_width" ]; then
 			result=$(echo "$result" | sed 's/ *$//')
-			result="${result}.."
+			result+=".."
+			break
 		fi
-	} > /dev/null 2>&1
-
+		result+="${str:i:1}"
+		current_width=$((current_width + char_widths[i]))
+	done
 	echo "$result"
 }
 
@@ -786,7 +784,7 @@ getinterface() {
 	fi
 
 	# 查询 ARP 表获取接口
-	interface=$(cat /proc/net/arp | grep "0x2\|0x6" | grep -v "^169.254." | grep -i -w "$mac" | awk '{print $6}' | grep -v "^$" | sort -u)
+	interface=$(awk -v mac="$mac" 'tolower($4) == tolower(mac) && $3 ~ /^0x[26]/ && $1 !~ /^169\.254\./ && NF >= 6 { print $6 }' /proc/net/arp | sort -u)
 	process_and_check "$interface" && return
 }
 
@@ -807,7 +805,7 @@ getmac() {
 	process_and_check "$mac" && return
 
 	# ARP
-	mac=$(cat /proc/net/arp | grep "0x2\|0x6" | grep -w "${ip}" | awk '{print $4}')
+	mac=$(awk -v ip="$ip" '$1 == ip && $3 ~ /^0x[26]/ { print $4 }' /proc/net/arp)
 	process_and_check "$mac" && return
 
 	# 定时推送时不查询
@@ -998,10 +996,10 @@ getping() {
 		return 0
 	}
 
-	interface=$(cat /proc/net/arp | grep -w "$ip" | awk '{print $6}' | grep -v "^$" | sort -u | head -n1)
+	interface=$(awk -v ip="$ip" '$1 == ip && NF >= 6 { if (device == "" || $6 < device) device = $6 } END { if (device != "") print device }' /proc/net/arp)
 	for i in $(seq 1 "$retry_count"); do
 		# arping 应使用 br-lan 等接口，有 WiFi 的设备接口为 wlan*，重新获取
-		[ -n "$interface" ] && local arp_entry_count=$(cat /proc/net/arp | grep '0x[26]' | grep -i -w "$mac" | wc -l 2>/dev/null)
+		[ -n "$interface" ] && local arp_entry_count=$(awk -v mac="$mac" 'tolower($4) == tolower(mac) && $3 ~ /^0x[26]/ { count++ } END { print count + 0 }' /proc/net/arp 2>/dev/null)
 
 		# 避免无效的 arp 条目
 		if [ -n "$arp_entry_count" ] && [ "$arp_entry_count" -le 1 ]; then
@@ -3091,7 +3089,11 @@ login_send() {
 	[ -f "$logfile" ] && login_log=$(grep -w "$login_ip" "$logfile" | grep -v "\【info\】" | tail -n 1)
 	[ -n "$login_log" ] && log_timestamp=$(date -d "$(echo "$login_log" | awk '{print $1, $2}')" +%s) || log_timestamp=0
 	if echo "$login_ip_white_list" | grep -w -q "$login_ip" || ( [ -n "$login_disturb" ] && [ "$login_disturb" -eq 1 ] ); then
-		log_change "[INFO] $(translate "Device %s logged into router via %s" "$login_ip" "$log_type_short")" && return
+		if [[ "$log_type" == *"failed"* ]]; then
+			log_change "[INFO] $(translate "Device %s failed to log into the router via %s" "$login_ip" "$log_type_short")" && return
+		else
+			log_change "[INFO] $(translate "Device %s logged into router via %s" "$login_ip" "$log_type_short")" && return
+		fi
 	elif [ -n "$login_disturb" ] && [ "$login_disturb" -eq 2 ]; then
 		[ $(($(date +%s) - log_timestamp)) -lt $login_notification_delay ] && [ -n "$login_log_enable" ] && return
 	fi
