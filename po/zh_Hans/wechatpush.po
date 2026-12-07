@@ -1265,8 +1265,11 @@ msgstr "定时推送失败，请检查网络或设置信息"
 msgid "Scheduled push task completed"
 msgstr "定时推送任务完成"
 
+msgid "Device %s failed to log into the router via %s"
+msgstr "设备 %s 尝试通过 %s 登录路由器失败"
+
 msgid "Device %s logged into router via %s"
-msgstr "设备 %s 通过 %s 登录了路由器"
+msgstr "设备 %s 通过 %s 成功登录路由器"
 
 msgid "/ (Homepage login)"
 msgstr "/ (首页登录)"
@@ -1281,13 +1284,13 @@ msgid "Device %s (%s) frequently attempted %s %s login"
 msgstr "设备 %s (%s) 频繁尝试 %s %s 登录"
 
 msgid "%s logged into router via %s"
-msgstr "%s 通过 %s 登录了路由器"
+msgstr "%s 通过 %s 成功登录路由器"
 
 msgid "Login Information"
 msgstr "登录信息"
 
 msgid "Device %s (%s) logged into router via %s %s"
-msgstr "设备 %s (%s) 通过 %s %s 登录了路由器"
+msgstr "设备 %s (%s) 通过 %s %s 成功登录路由器"
 
 msgid "Time:"
 msgstr "时间："
@@ -1644,3 +1647,18 @@ msgstr "优先显示在线设备"
 
 msgid "Only effective when service is running"
 msgstr "仅在服务运行时生效"
+
+msgid "Auto-ban Web login failures"
+msgstr "自动封禁 Web 登录失败来源"
+
+msgid "Auto-ban SSH login failures"
+msgstr "自动封禁 SSH 登录失败来源"
+
+msgid "Follow login notification settings"
+msgstr "跟随登录通知设置"
+
+msgid "Enabled"
+msgstr "启用"
+
+msgid "Disabled"
+msgstr "禁用"
