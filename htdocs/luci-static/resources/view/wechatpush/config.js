@@ -7,6 +7,7 @@
 'require form';
 
 'require poll';
+'require network';
 'require tools.widgets as widgets';
 'require tools.firewall as fwtool';
 
@@ -74,15 +75,9 @@ var cbiRichListValue = form.ListValue.extend({
 });
 
 return view.extend({
-	callHostHints: rpc.declare({
-		object: 'luci-rpc',
-		method: 'getHostHints',
-		expect: { '': {} }
-	}),
-
 	load: function () {
 		return Promise.all([
-			this.callHostHints()
+			network.getHostHints()
 		]);
 	},
 
@@ -94,7 +89,11 @@ return view.extend({
 	},
 
 	renderForwards: function (data) {
-		var hosts = data[0],
+		var hostHints = data[0],
+			hosts = (typeof fwtool.addMACOption === 'function' && /getMACHints/.test(String(fwtool.addMACOption))) ||
+				(typeof fwtool.transformHostHints === 'function' && /getIPHints/.test(String(fwtool.transformHostHints)))
+				? hostHints
+				: ((hostHints && hostHints.hosts) || hostHints || {}),
 			m, s, o,
 			programPath = '/usr/share/wechatpush/wechatpush';
 
