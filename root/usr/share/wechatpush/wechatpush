@@ -69,8 +69,10 @@ read_config() {
 	(echo "$device_info_helper" | grep -q "openwrt_info") && openwrt_info_enable="true"
 	op_host_ips=$(echo "$op_host_ips" | sed 's/ /\n/g') 2>/dev/null
 	if [ -x "/usr/bin/apk" ]; then
+		installed_pkgs="$(apk list -I 2>/dev/null)"
 		for str_version in "wrtbwmon" "iputils-arping" "curl" "iw"; do
-			eval $(echo ${str_version:0:2}"_version")=$(apk list | grep -w ^${str_version} | grep 'installed' | awk '{print $1}' | awk -F ${str_version}"-" '{print $2}') 2>/dev/null
+			pkg_ver="$(printf '%s\n' "$installed_pkgs" | awk -v pkg="$str_version" 'index($1, pkg "-") == 1 && substr($1, length(pkg) + 2, 1) ~ /[0-9]/ { print substr($1, length(pkg) + 2); exit }')"
+			eval "${str_version:0:2}_version='${pkg_ver}'"
 		done
 	else
 		for str_version in "wrtbwmon" "iputils-arping" "curl" "iw"; do
